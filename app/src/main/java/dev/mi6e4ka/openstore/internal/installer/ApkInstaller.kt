@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -15,6 +16,7 @@ import dev.mi6e4ka.openstore.R
 import dev.mi6e4ka.openstore.data.model.DownloadLinkResponseItem
 import kotlinx.coroutines.CoroutineScope
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -24,8 +26,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
-import java.io.FileInputStream
 import java.io.IOException
+import net.jpountz.xxhash.XXHashFactory
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -50,6 +53,7 @@ class ApkInstaller(private val context: Context) {
         onSuccess: (List<File>) -> Unit,
         onError: (Throwable) -> Unit,
         onCancel: () -> Unit,
+        onInvalidHash: (List<File>, String?, String?) -> Unit = { _, _, _ -> }
     ): () -> Unit {
         val downloadRunner = CoroutineScope(Dispatchers.IO).launch {
             val totalBytesToDownload = files.sumOf { it.size }
@@ -63,7 +67,10 @@ class ApkInstaller(private val context: Context) {
                         downloadedFiles.add(apkFile)
 
                         if (apkFile.exists() && apkFile.length() == file.size) {
-                            return@async apkFile
+                            if (verifyFileHash(apkFile, file.hash)) {
+                                return@async apkFile
+                            }
+                            apkFile.delete()
                         }
 
                         val request = Request.Builder().url(file.url).build()
@@ -104,11 +111,27 @@ class ApkInstaller(private val context: Context) {
                             inputStream.close()
                             outputStream.close()
 
+                            if (!verifyFileHash(apkFile, file.hash)) {
+                                return@async apkFile
+                            }
+
                             apkFile
                         }
                     }
                 }
                 val resultingFiles = downloadJobs.awaitAll()
+                val invalidPair = files.zip(resultingFiles)
+                    .firstOrNull { (fileSpec, downloadedFile) -> !verifyFileHash(downloadedFile, fileSpec.hash) }
+
+                if (invalidPair != null) {
+                    val (fileSpec, downloadedFile) = invalidPair
+                    val expectedHash = formatHashForDisplay(fileSpec.hash)
+                    val actualHash = computeExistingHash(downloadedFile, fileSpec.hash)
+                    withContext(Dispatchers.Main) {
+                        onInvalidHash(resultingFiles, expectedHash, actualHash)
+                    }
+                    return@launch
+                }
 
                 withContext(Dispatchers.Main) {
                     onSuccess(resultingFiles)
@@ -147,6 +170,130 @@ class ApkInstaller(private val context: Context) {
     private val installer = context.packageManager.packageInstaller
     private val flags = PendingIntent.FLAG_MUTABLE
     private val intent = Intent(context, PackageInstallerStatusReceiver::class.java)
+
+    private fun verifyFileHash(file: File, expectedHash: String): Boolean {
+        val normalizedHash = expectedHash.trim().ifEmpty { return true }
+        val expectedBytes = decodeHashValue(normalizedHash) ?: return true
+        return when (expectedBytes.size) {
+            8 -> {
+                val actualBytes = digestFileXXH64(file) ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            16 -> {
+                val actualBytes = digestFile(file, "MD5") ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            20 -> {
+                val actualBytes = digestFile(file, "SHA-1") ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            32 -> {
+                val actualBytes = digestFile(file, "SHA-256") ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            48 -> {
+                val actualBytes = digestFile(file, "SHA-384") ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            64 -> {
+                val actualBytes = digestFile(file, "SHA-512") ?: return true
+                actualBytes.contentEquals(expectedBytes)
+            }
+            else -> {
+                // Unknown digest length, compare by hex string if possible.
+                digestFile(file, "SHA-256")?.let { bytes ->
+                    bytes.toHexString().equals(normalizedHash, ignoreCase = true)
+                } ?: true
+            }
+        }
+    }
+
+    private fun decodeHashValue(hash: String): ByteArray? {
+        return try {
+            if (hash.matches(Regex("^[0-9A-Fa-f]+$"))) {
+                hash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            } else {
+                Base64.decode(hash, Base64.DEFAULT)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun formatHashForDisplay(hash: String): String {
+        return if (hash.matches(Regex("^[0-9A-Fa-f]+$"))) {
+            hash.lowercase()
+        } else {
+            hash
+        }
+    }
+
+    private fun computeExistingHash(file: File, expectedHash: String): String {
+        val normalizedHash = expectedHash.trim().ifEmpty { return "" }
+        val expectedBytes = decodeHashValue(normalizedHash) ?: return ""
+        val actualBytes = when (expectedBytes.size) {
+            8 -> digestFileXXH64(file)
+            16 -> digestFile(file, "MD5")
+            20 -> digestFile(file, "SHA-1")
+            32 -> digestFile(file, "SHA-256")
+            48 -> digestFile(file, "SHA-384")
+            64 -> digestFile(file, "SHA-512")
+            else -> digestFile(file, "SHA-256")
+        } ?: return ""
+
+        return if (normalizedHash.matches(Regex("^[0-9A-Fa-f]+$"))) {
+            actualBytes.toHexString()
+        } else {
+            Base64.encodeToString(actualBytes, Base64.NO_WRAP)
+        }
+    }
+
+    private fun digestFile(file: File, algorithm: String): ByteArray? {
+        return try {
+            val digest = MessageDigest.getInstance(algorithm)
+            FileInputStream(file).use { fis ->
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (fis.read(buffer).also { bytesRead = it } != -1) {
+                    digest.update(buffer, 0, bytesRead)
+                }
+            }
+            digest.digest()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun digestFileXXH64(file: File): ByteArray? {
+        return try {
+            val factory = XXHashFactory.fastestInstance()
+            val hash64 = factory.newStreamingHash64(0L)
+            FileInputStream(file).use { fis ->
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (fis.read(buffer).also { bytesRead = it } != -1) {
+                    hash64.update(buffer, 0, bytesRead)
+                }
+            }
+            val hashValue = hash64.getValue()
+            byteArrayOf(
+                (hashValue shr 56).toByte(),
+                (hashValue shr 48).toByte(),
+                (hashValue shr 40).toByte(),
+                (hashValue shr 32).toByte(),
+                (hashValue shr 24).toByte(),
+                (hashValue shr 16).toByte(),
+                (hashValue shr 8).toByte(),
+                hashValue.toByte()
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun ByteArray.toHexString(): String {
+        return joinToString(separator = "") { "%02x".format(it) }
+    }
 
     fun installApp(
         packageName: String,
