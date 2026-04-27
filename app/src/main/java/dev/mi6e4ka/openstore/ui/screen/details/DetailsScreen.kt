@@ -220,8 +220,8 @@ fun DetailsScreen(
                             }
                             if (showHashDetails) {
                                 Spacer(modifier = Modifier.size(8.dp))
-                                Text(stringResource(R.string.expected_hash) + " " + (state.invalidExpectedHash ?: ""))
-                                Text(stringResource(R.string.actual_hash) + " " + (state.invalidActualHash ?: ""))
+                                Text(stringResource(R.string.expected_hash, state.invalidExpectedHash ?: ""))
+                                Text(stringResource(R.string.actual_hash, state.invalidActualHash ?: ""))
                             }
                         }
                     },

@@ -36,8 +36,8 @@
     <string name="invalid_download_hash_title">File downloaded incorrectly</string>
     <string name="invalid_download_hash_message">Checksum does not match. Retry download or install file as is.</string>
     <string name="show_hashes">Show hashes</string>
-    <string name="expected_hash">Expected hash:</string>
-    <string name="actual_hash">Actual hash:</string>
+    <string name="expected_hash">Expected hash: %1$s</string>
+    <string name="actual_hash">Actual hash: %1$s</string>
     <string name="download_again">Download again</string>
     <string name="install_as_is">Install as is</string>
     <string name="not_found_error">Nothing found</string>

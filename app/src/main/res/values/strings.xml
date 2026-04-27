@@ -36,8 +36,8 @@
     <string name="invalid_download_hash_title">Файл скачан некорректно</string>
     <string name="invalid_download_hash_message">Контрольная сумма не совпадает. Повторите загрузку или установите файл как есть.</string>
     <string name="show_hashes">Показать хеши</string>
-    <string name="expected_hash">Ожидаемый хеш:</string>
-    <string name="actual_hash">Фактический хеш:</string>
+    <string name="expected_hash">Ожидаемый хеш: %1$s</string>
+    <string name="actual_hash">Фактический хеш: %1$s</string>
     <string name="download_again">Скачать по новой</string>
     <string name="install_as_is">Установить как есть</string>
     <string name="not_found_error">Ничего не найдено</string>
